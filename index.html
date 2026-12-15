@@ -99,6 +99,8 @@ textarea{min-height:100px;resize:vertical;margin-top:10px}
   <div class="yearrow"><select id="yearSelect" aria-label="통독 연도"></select><button class="primary" id="startBtn">적용</button></div>
   <span>기록</span>
   <button class="secondary" id="exportBtn">엑셀로 내려받기</button>
+  <span id="nextKey" class="hide">예약</span>
+  <div class="row between hide" id="nextRow"><span id="nextLabel" style="font-weight:700;color:var(--green)"></span><button class="secondary small" id="cancelNextBtn" type="button">예약 취소</button></div>
  </div>
 </section>
 
@@ -134,7 +136,7 @@ const firebaseConfig = {
 };
 
 const nowYear=new Date().getFullYear();
-let state={year:nowYear,plan:'ot',day:1,entries:[]};
+let state={year:nowYear,plan:'ot',day:1,entries:[],next:null};
 let db=null;
 let editingId=null, editDraft='', shownDayKey='', lastKey='', initialJumpDone=false;
 const $=id=>document.getElementById(id);
@@ -192,8 +194,22 @@ function startDay(){
   const lim=dayLimit();
   return state.year===new Date().getFullYear()?lim:Math.min(nextDay(),lim);
 }
+// 새해 예약: 올해보다 뒤의 연도를 적용하면 바로 바꾸지 않고 예약만 해 두었다가, 그 해 1월 1일이 되면 적용한다
+const planOk=p=>p==='ot'||p==='nt';
+function readNext(n){
+  const y=Number(n&&n.year);
+  return y&&planOk(n.plan)?{year:y,plan:n.plan}:null;
+}
+function promoteNext(){
+  const n=state.next;
+  if(!n||n.year>new Date().getFullYear())return false;
+  state.year=n.year;state.plan=n.plan;state.next=null;
+  if(db)write({state:{year:state.year,plan:state.plan},next:deleteField()});
+  return true;
+}
 let curLimit=0;
 function checkNewDay(){
+  if(promoteNext()){lastKey=`${state.year}_${state.plan}`;state.day=startDay();curLimit=dayLimit();render();return;}
   const lim=dayLimit();
   if(lim===curLimit)return;
   const wasToday=state.day===curLimit;
@@ -226,6 +242,9 @@ function render(){
   if(![...ysel.options].some(o=>Number(o.value)===state.year)){const o=document.createElement('option');o.value=state.year;o.textContent=`${state.year}년`;ysel.append(o);}
   ysel.value=state.year;
   const r=document.querySelector(`input[name="plan"][value="${state.plan}"]`); if(r)r.checked=true;
+  const n=state.next;
+  $('nextKey').classList.toggle('hide',!n);$('nextRow').classList.toggle('hide',!n);
+  if(n)$('nextLabel').textContent=`${n.year}년 1월 1일부터 · ${n.plan==='ot'?'구약부터':'신약부터'}`;
   renderEntries();
 }
 function confirmDelete(){
@@ -446,10 +465,23 @@ function initControls(){
   };
   $('startBtn').onclick=async()=>{
     const p=document.querySelector('input[name="plan"]:checked');if(!p)return;
-    state.year=Number($('yearSelect').value);state.plan=p.value;state.day=startDay();curLimit=dayLimit();
+    const year=Number($('yearSelect').value);
+    if(year>new Date().getFullYear()){
+      // 아직 오지 않은 해: 올해 통독은 그대로 두고 예약만 저장
+      state.next={year,plan:p.value};
+      render();
+      await write({next:state.next});
+      return;
+    }
+    state.year=year;state.plan=p.value;state.day=startDay();curLimit=dayLimit();
     lastKey=`${state.year}_${state.plan}`;
     render();
     await write({state:{year:state.year,plan:state.plan}});
+  };
+  $('cancelNextBtn').onclick=async()=>{
+    state.next=null;
+    render();
+    await write({next:deleteField()});
   };
   $('exportBtn').onclick=()=>{
     if(!state.entries.length){alert('내려받을 기록이 없습니다.');return;}
@@ -492,8 +524,10 @@ function start(){
       if(c.year)state.year=Number(c.year);
       if(c.plan)state.plan=c.plan;
       if(Array.isArray(c.entries))state.entries=Object.values(legacyToRecords(c.entries));
+      state.next=readNext(c.next);
     }
   }catch(e){}
+  promoteNext();
   lastKey=`${state.year}_${state.plan}`;
   state.day=startDay();curLimit=dayLimit();
   render();
@@ -509,6 +543,8 @@ function start(){
       const st=data.state||{};
       if(st.year)state.year=Number(st.year);
       if(st.plan)state.plan=st.plan;
+      state.next=readNext(data.next);
+      promoteNext();
       let records=data.records||{};
       if(!data.migrated){
         const legacy=legacyToRecords(Array.isArray(st.entries)?st.entries:[]);
